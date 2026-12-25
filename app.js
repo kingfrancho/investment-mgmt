@@ -2,7 +2,7 @@ import * as store from './store.js';
 import { CATEGORIES, catById, monthKey, addMonths, uid } from './store.js';
 import { donut, lineChart, barChart } from './charts.js';
 import { refreshQuotes, toEur, notify, fetchFx } from './market.js';
-import { propMonth, monthTotals, propYields, annualFixed, analyzeDeal, portalLinks, parseListing, typeLabel } from './realestate.js';
+import { propMonth, monthTotals, propYields, annualFixed, analyzeDeal, portalLinks, parseListing, typeLabel, leverStats, balanceAt, reviewInfo, dueReminders, reviewIcs, yearExpenses, EXPENSE_CATS, REVIEW_TYPES, rentAt } from './realestate.js';
 import { esc, eur, eur2, money, pct, signed, compact, monthName, monthShort, timeAgo, icon, toast, openSheet, openForm, closeSheet } from './ui.js';
 
 const S = () => store.get();
@@ -42,7 +42,7 @@ function position() {
   s.properties.forEach(p => byCat.realestate.items.push({ kind: 'property', id: p.id, name: p.name, sub: typeLabel(p.type === 'vivienda' ? 'Vivienda' : p.type === 'local' ? 'Local' : p.type === 'garaje' ? 'Garaje' : p.type), value: Number(p.currentValue) || 0 }));
   Object.values(byCat).forEach(c => c.total = c.items.reduce((a, b) => a + b.value, 0));
   const liabs = [
-    ...s.properties.filter(p => Number(p.mortgageBalance) > 0).map(p => ({ kind: 'mortgage', id: p.id, name: `Hipoteca ${p.name}`, value: Number(p.mortgageBalance) })),
+    ...s.properties.filter(p => Number(p.mortgageBalance) > 0).map(p => ({ kind: 'mortgage', id: p.id, name: `Hipoteca ${p.name}`, value: balanceAt(p, monthKey()) })),
     ...s.liabilities.map(l => ({ kind: 'liability', id: l.id, name: l.name, value: Number(l.balance) || 0 })),
   ];
   const assets = Object.values(byCat).reduce((a, c) => a + c.total, 0);
@@ -69,7 +69,25 @@ function render() {
   const unread = S().alerts.filter(a => !a.read).length;
   const badge = document.getElementById('alert-badge');
   badge.hidden = !unread; badge.textContent = unread > 9 ? '9+' : unread;
+  const reTab = document.querySelector('.tabbar [data-tab=realestate]');
+  let reBadge = reTab.querySelector('.badge');
+  if (!reBadge) { reBadge = document.createElement('i'); reBadge.className = 'badge'; reTab.appendChild(reBadge); }
+  const due = dueReminders().filter(x => x.r.level !== 'ok').length;
+  reBadge.hidden = !due; reBadge.textContent = due;
   ({ global: renderGlobal, realestate: renderRealEstate, stocks: renderStocks })[ui.tab]();
+}
+
+const fmtDate = d => d.toLocaleDateString('es-ES', { day: 'numeric', month: 'short', year: 'numeric' });
+const inDays = n => n === 0 ? 'hoy' : n > 0 ? `en ${n} días` : `hace ${-n} días`;
+function remindersCard() {
+  const list = dueReminders();
+  if (!list.length) return '';
+  return `<div class="card flush"><div class="row" style="min-height:40px"><div class="grow"><div class="t">Recordatorios de contratos</div></div></div>${list.map(({ p, r }) => {
+    const rows = [];
+    if (r.level !== 'ok') rows.push(`<div class="row tap" data-action="open-property" data-id="${p.id}"><span class="pill ${r.level}" style="padding:4px 6px">${icon(r.overdue ? 'x' : 'clock')}</span><div class="grow"><div class="t">${esc(p.name)}: revisión de renta</div><div class="st">${r.overdue ? 'Pendiente desde el ' + fmtDate(r.date) : fmtDate(r.date) + ' · ' + inDays(r.days)} · ${esc(p.reviewType || 'IPC')}</div></div>${icon('chev')}</div>`);
+    if (r.end && r.end.level === 'warn') rows.push(`<div class="row tap" data-action="open-property" data-id="${p.id}"><span class="pill warn" style="padding:4px 6px">${icon('clock')}</span><div class="grow"><div class="t">${esc(p.name)}: fin de contrato</div><div class="st">${fmtDate(r.end.date)} · ${inDays(r.end.days)}</div></div>${icon('chev')}</div>`);
+    return rows.join('');
+  }).join('')}</div>`;
 }
 
 const demoBanner = () => S().demo ? `<div class="card small" style="background:var(--accent-soft)"><b>Datos de ejemplo.</b> Edita cada elemento con tus cifras reales, o empieza de cero desde <a href="#" data-action="open-settings">Ajustes</a>. <a href="#" data-action="hide-demo">Ocultar aviso</a></div>` : '';
@@ -85,6 +103,7 @@ function renderGlobal() {
   const cats = CATEGORIES.map(c => ({ ...c, ...p.byCat[c.id] })).filter(c => c.total > 0);
   view.innerHTML = `
     ${demoBanner()}
+    ${remindersCard()}
     <div class="card">
       <div class="hero-label">Patrimonio neto</div>
       <div class="hero-value num">${eur(p.net)}</div>
@@ -172,12 +191,12 @@ function liabilityForm(l) {
 
 // ------------------------------- INMUEBLES -------------------------------
 // Meses anteriores al primer registro de cobros no cuentan (ni pendientes ni gastos)
-const noData = m => { const ks = Object.keys(S().ledger).sort(); return m < monthKey() && !S().ledger[m] && (!ks.length || m < ks[0]); };
+const noData = m => { const ks = Object.keys(S().ledger).filter(k => Object.values(S().ledger[k]).some(e => !e.extrasOnly)).sort(); return m < monthKey() && !S().ledger[m] && (!ks.length || m < ks[0]); };
 const propIcon = t => icon(t === 'local' ? 'shop' : t === 'garaje' ? 'car' : 'home');
 
 function renderRealEstate() {
   const seg = `<div class="segmented">${[['month', 'Mes a mes'], ['props', 'Propiedades'], ['opps', 'Oportunidades']].map(([k, l]) => `<button data-action="re-sub" data-v="${k}" class="${ui.re === k ? 'active' : ''}">${l}</button>`).join('')}</div>`;
-  view.innerHTML = demoBanner() + seg + `<div id="re-body"></div>`;
+  view.innerHTML = demoBanner() + seg + (ui.re !== 'opps' ? remindersCard() : '') + `<div id="re-body"></div>`;
   const body = view.querySelector('#re-body');
   if (ui.re === 'month') renderReMonth(body);
   else if (ui.re === 'props') renderReProps(body);
@@ -270,6 +289,7 @@ function renderReMonth(el) {
           if (m > cur) return '<span class="c future"></span>';
           if (noData(m)) return '<span class="c" title="Sin datos"></span>';
           if (e?.vacant) return '<span class="c" title="Vacío">–</span>';
+          if (!e || e.extrasOnly) return '<span class="c" title="Sin datos de cobro"></span>';
           return e?.collected ? `<span class="c good" title="Cobrado">${icon('check')}</span>` : `<span class="c warn" title="Pendiente">${icon('clock')}</span>`;
         }).join('')}`).join('')}
       </div>
@@ -289,6 +309,7 @@ function ledgerEntry(mk, propId) {
 
 function togglePaid(propId) {
   const e = ledgerEntry(ui.month, propId);
+  delete e.extrasOnly;
   if (e.vacant) { e.vacant = false; }
   else {
     e.collected = !e.collected;
@@ -304,9 +325,10 @@ function extraForm(propId, extraId) {
   const e = ledgerEntry(ui.month, propId);
   const x = extraId ? e.extras.find(i => i.id === extraId) : null;
   openForm({
-    title: x ? 'Editar gasto' : 'Nuevo gasto puntual', values: x || {},
+    title: x ? 'Editar gasto' : 'Nuevo gasto puntual', values: x || { category: EXPENSE_CATS[0] },
     groups: [{ fields: [
-      { key: 'concept', label: 'Concepto', placeholder: 'Reparación, derrama…' },
+      { key: 'concept', label: 'Concepto', placeholder: 'Fontanero, pintura…' },
+      { key: 'category', label: 'Categoría', type: 'select', options: EXPENSE_CATS },
       { key: 'amount', label: 'Importe', type: 'number', suffix: '€' },
     ], note: `${esc(S().properties.find(p => p.id === propId)?.name)} · ${monthName(ui.month)}. Los gastos recurrentes (comunidad, IBI, seguro) se configuran en la ficha del inmueble.` }],
     onSave: v => {
@@ -331,6 +353,7 @@ function monthAdjustForm(propId) {
       { key: 'note', label: 'Nota', type: 'textarea', placeholder: 'Pago parcial, retraso…' },
     ] }],
     onSave: v => {
+      delete e.extrasOnly;
       Object.assign(e, { amount: v.amount ?? 0, date: v.date || null, vacant: v.vacant, note: v.note, collected: v.vacant ? false : (v.date ? true : e.collected) });
       store.save();
     },
@@ -338,45 +361,152 @@ function monthAdjustForm(propId) {
   });
 }
 
+const LEVERS = [['cf', 'Cash flow', 1], ['princ', 'Amortización de deuda', 2], ['appr', 'Revalorización', 3]];
+function leverBars(vals) {
+  const max = Math.max(1, ...vals.map(v => Math.abs(v)));
+  return LEVERS.map(([k, l, slot], i) => `<div style="display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;margin-top:10px">
+      <div class="small" style="display:flex;align-items:center;gap:6px"><span class="swatch" style="background:var(--s${slot})"></span>${l}</div>
+      <div class="small num" style="font-weight:600;text-align:right">${signed(vals[i])}</div>
+      <div class="bar-track" style="grid-column:1/-1;height:8px"><div class="bar-fill" style="width:${Math.abs(vals[i]) / max * 100}%;background:var(--s${slot});${vals[i] < 0 ? 'opacity:.45' : ''}"></div></div>
+    </div>`).join('');
+}
+
 function renderReProps(el) {
   const s = S();
-  const tot = s.properties.reduce((a, p) => {
-    const y = propYields(p);
-    a.value += Number(p.currentValue) || 0; a.debt += Number(p.mortgageBalance) || 0; a.rent += Number(p.rent) || 0; a.cost += Number(p.purchasePrice) || 0; a.net += (Number(p.rent) || 0) * 12 - annualFixed(p); a.cash += y.cash12;
-    return a;
-  }, { value: 0, debt: 0, rent: 0, cost: 0, net: 0, cash: 0 });
+  const st = s.properties.map(p => ({ p, l: leverStats(p) }));
+  const sum = k => st.reduce((a, x) => a + (x.l[k] || 0), 0);
+  const equity = sum('equity'), value = sum('value'), debt = sum('bal');
+  const mode = ui.lever || 'year';
+  const vals = mode === 'year' ? [sum('cf12'), sum('princ12'), sum('apprYear')] : mode === 'ytd' ? [sum('cfYTD'), sum('princYTD'), 0] : [sum('cfAcc'), sum('princAcc'), sum('appr')];
+  const tot = vals.reduce((a, b) => a + b, 0);
+  const missing = st.filter(x => x.l.missing.length);
   el.innerHTML = `
-    <div class="kpis">
-      <div class="kpi"><div class="l">Valor cartera</div><div class="v num">${compact(tot.value)}€</div><div class="s">Equity ${compact(tot.value - tot.debt)}€</div></div>
-      <div class="kpi"><div class="l">Renta / mes</div><div class="v num">${eur(tot.rent)}</div><div class="s">Cash flow ${compact(tot.cash / 12)}€/mes</div></div>
-      <div class="kpi"><div class="l">Rent. neta</div><div class="v num">${pct(tot.cost ? tot.net / tot.cost * 100 : 0)}</div><div class="s">bruta ${pct(tot.cost ? tot.rent * 12 / tot.cost * 100 : 0)}</div></div>
+    <div class="card">
+      <div class="hero-label">Retorno total ${mode === 'year' ? 'anual estimado' : mode === 'ytd' ? 'en ' + monthKey().slice(0, 4) : 'desde la compra'}</div>
+      <div class="hero-value num" style="font-size:32px">${signed(tot)}</div>
+      <div class="small muted">${equity > 0 ? `${pct(tot / equity * 100)} sobre ${eur(equity)} de capital propio invertido` : 'Añade precio de compra, gastos e hipoteca inicial para calcular el retorno sobre tu capital'}</div>
+      <div class="segmented" style="margin:12px 0 2px">${[['year', 'Anual'], ['ytd', 'Este año'], ['total', 'Desde compra']].map(([k, l]) => `<button data-action="lever-mode" data-v="${k}" class="${mode === k ? 'active' : ''}">${l}</button>`).join('')}</div>
+      ${leverBars(vals)}
+      <details class="table-view"><summary>Ver tabla por inmueble</summary><table><tr><th>Inmueble</th><th>Cash flow</th><th>Deuda</th><th>Revalor.</th></tr>${st.map(({ p, l }) => {
+        const v = mode === 'year' ? [l.cf12, l.princ12, l.apprYear] : mode === 'ytd' ? [l.cfYTD, l.princYTD, 0] : [l.cfAcc, l.princAcc, l.appr];
+        return `<tr><td>${esc(p.name)}</td>${v.map(x => `<td>${compact(x)}</td>`).join('')}</tr>`;
+      }).join('')}</table></details>
+      <p class="tiny muted" style="margin:10px 0 0">${mode === 'year' ? 'Cash flow: renta − gastos − cuota de los próximos 12 meses. Deuda: capital que amortizarás en 12 meses. Revalorización: media anual desde la compra.' : mode === 'ytd' ? 'Cash flow real de los meses registrados este año y capital amortizado desde enero. La revalorización se ve en «Desde compra».' : 'Cash flow registrado (más el previo que indiques), capital amortizado desde la hipoteca inicial y valor actual frente al precio de compra.'}</p>
     </div>
+    <div class="kpis">
+      <div class="kpi"><div class="l">Valor</div><div class="v num">${compact(value)}€</div></div>
+      <div class="kpi"><div class="l">Deuda viva</div><div class="v num">${compact(debt)}€</div><div class="s">LTV ${pct(value ? debt / value * 100 : 0, 0)}</div></div>
+      <div class="kpi"><div class="l">Equity</div><div class="v num">${compact(value - debt)}€</div></div>
+    </div>
+    ${missing.length ? `<div class="card small" style="margin-top:12px;background:var(--warning-soft)">Faltan datos para calcular bien las palancas: ${missing.map(x => `<b>${esc(x.p.name)}</b> (${x.l.missing.join(', ')})`).join('; ')}.</div>` : ''}
     <div class="section-title"><h2>Mis inmuebles</h2><button class="link" data-action="add-property">Añadir</button></div>
-    ${s.properties.map(p => {
-      const y = propYields(p);
-      return `<div class="card tap" data-action="edit-property" data-id="${p.id}" style="cursor:pointer">
+    ${st.map(({ p, l }) => {
+      const r = reviewInfo(p);
+      return `<div class="card tap" data-action="open-property" data-id="${p.id}" style="cursor:pointer">
         <div style="display:flex;gap:12px;align-items:center">
           <div class="avatar">${propIcon(p.type)}</div>
-          <div style="flex:1;min-width:0"><div style="font-weight:600">${esc(p.name)}</div><div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(p.address || '')}</div></div>
+          <div style="flex:1;min-width:0"><div style="font-weight:600">${esc(p.name)}</div><div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${eur(rentAt(p, monthKey()))}/mes · ${esc(p.tenant || 'Sin inquilino')}</div></div>
+          ${r ? `<span class="pill ${r.level === 'ok' ? 'neutral' : r.level}" style="padding:3px 8px;font-size:11.5px">${icon('clock')} ${r.overdue ? 'Revisión' : inDays(r.days).replace('en ', '')}</span>` : ''}
           ${icon('chev')}
         </div>
         <div class="kpis" style="margin-top:12px;gap:8px">
-          <div><div class="tiny muted">Valor</div><div class="num" style="font-weight:600">${eur(p.currentValue)}</div><div class="tiny ${y.appreciation >= 0 ? 'delta up' : 'delta down'}">${signed(y.appreciation, v => pct(v))} vs compra</div></div>
-          <div><div class="tiny muted">Renta</div><div class="num" style="font-weight:600">${eur(p.rent)}/mes</div><div class="tiny muted">${esc(p.tenant || 'Sin inquilino')}</div></div>
-          <div><div class="tiny muted">Rentabilidad</div><div class="num" style="font-weight:600">${pct(y.net)} neta</div><div class="tiny muted">${pct(y.gross)} bruta</div></div>
+          <div><div class="tiny muted"><span class="swatch" style="display:inline-block;width:8px;height:8px;background:var(--s1)"></span> Cash flow/año</div><div class="num small" style="font-weight:600">${signed(l.cf12)}</div></div>
+          <div><div class="tiny muted"><span class="swatch" style="display:inline-block;width:8px;height:8px;background:var(--s2)"></span> Amortiz./año</div><div class="num small" style="font-weight:600">${eur(l.princ12)}</div></div>
+          <div><div class="tiny muted"><span class="swatch" style="display:inline-block;width:8px;height:8px;background:var(--s3)"></span> Revalorización</div><div class="num small" style="font-weight:600">${signed(l.appr)}</div><div class="tiny muted">${signed(l.apprPct, v => pct(v))}</div></div>
         </div>
-        <div class="kpis" style="margin-top:8px;gap:8px">
-          <div><div class="tiny muted">Hipoteca</div><div class="num small">${p.mortgageBalance ? eur(p.mortgageBalance) : '—'}</div></div>
-          <div><div class="tiny muted">Equity</div><div class="num small">${eur(y.equity)}</div></div>
-          <div><div class="tiny muted">Cash flow anual</div><div class="num small" style="color:${y.cash12 >= 0 ? 'var(--good-text)' : 'var(--critical)'}">${signed(y.cash12)}</div></div>
-        </div>
+        <div class="small" style="margin-top:8px;display:flex;justify-content:space-between"><span class="muted">Retorno anual s/ capital</span><b class="num">${l.annualPct == null ? '—' : pct(l.annualPct)}</b></div>
       </div>`;
     }).join('') || '<div class="card empty"><b>Sin inmuebles</b>Pulsa Añadir para crear el primero.</div>'}`;
 }
 
+function propertyDetail(id, year = monthKey().slice(0, 4)) {
+  const p = S().properties.find(x => x.id === id);
+  if (!p) return;
+  const l = leverStats(p), r = reviewInfo(p), ye = yearExpenses(p, year);
+  const ics = reviewIcs(p);
+  const cats = Object.entries(ye.byCat).sort((a, b) => b[1] - a[1]);
+  const lines = (arr) => arr.map(([k, v, strong]) => `<div class="row" style="min-height:40px"><div class="grow small">${k}</div><div class="r num small" style="font-weight:${strong ? 700 : 600}">${v}</div></div>`).join('');
+  openSheet({
+    title: p.name, onClose: render,
+    right: { label: 'Editar', onClick: () => { closeSheet(); setTimeout(() => propertyForm(p), 30); } },
+    html: `
+      <div class="form-group-title">Las tres palancas</div>
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:baseline"><div><div class="small muted">Retorno anual estimado</div><div class="num" style="font-size:26px;font-weight:700">${signed(l.annual)}</div></div><div style="text-align:right"><div class="small muted">sobre capital</div><div class="num" style="font-size:20px;font-weight:700">${l.annualPct == null ? '—' : pct(l.annualPct)}</div></div></div>
+        ${leverBars([l.cf12, l.princ12, l.apprYear])}
+      </div>
+      <div class="card flush">${lines([
+        ['Capital propio invertido', eur(l.equity)],
+        ['Cash flow acumulado', signed(l.cfAcc)],
+        ['Deuda amortizada desde la compra', eur(l.princAcc)],
+        ['Revalorización (' + signed(l.apprPct, v => pct(v)) + ')', signed(l.appr)],
+        ['Retorno total desde la compra', signed(l.total) + (l.totalPct == null ? '' : ' · ' + pct(l.totalPct)), true],
+        ['Hipoteca viva hoy (estimada)', eur(l.bal)],
+        ['Equity (valor − deuda)', eur(l.value - l.bal)],
+      ])}</div>
+      ${l.missing.length ? `<p class="small" style="color:var(--warning-text);margin:-6px 4px 14px">Falta: ${l.missing.join(', ')}. Pulsa Editar para completarlo.</p>` : ''}
+
+      <div class="form-group-title">Contrato y revisión de renta</div>
+      <div class="card">
+        ${r ? `<div style="display:flex;align-items:center;gap:10px"><span class="pill ${r.level === 'ok' ? 'good' : r.level}">${icon(r.level === 'ok' ? 'check' : 'clock')} ${r.overdue ? 'Revisión pendiente' : 'Próxima revisión'}</span></div>
+          <div style="margin-top:8px;font-weight:600">${fmtDate(r.date)} · ${inDays(r.days)}</div>
+          <div class="small muted">Actualización: ${esc((REVIEW_TYPES.find(t => t[0] === p.reviewType) || ['', p.reviewType || 'IPC'])[1])}${p.reviewType === 'fijo' && p.reviewPct ? ` (${pct(p.reviewPct)})` : ''} · aviso ${r.notice} días antes${p.lastReview ? ' · última revisión ' + fmtDate(new Date(p.lastReview)) : ''}</div>
+          ${r.end ? `<div class="small" style="margin-top:6px">Fin de contrato: <b>${fmtDate(r.end.date)}</b> (${inDays(r.end.days)})</div>` : ''}
+          <div class="btn-row" style="margin-top:12px"><button class="btn sm" data-x="review">Registrar revisión</button>${ics ? `<a class="btn secondary sm" href="${ics}" download="revision-${esc(p.name)}.ics">Añadir a Calendario</a>` : ''}</div>`
+        : '<div class="small muted">Añade la fecha de inicio del contrato (Editar) para calcular las revisiones anuales.</div>'}
+        ${(p.rentHistory || []).length > 1 ? `<details class="table-view"><summary>Historial de renta</summary><table><tr><th>Desde</th><th>Renta</th></tr>${[...p.rentHistory].filter(h => h.from > '1900').reverse().map(h => `<tr><td>${monthName(h.from)}</td><td>${eur(h.rent)}</td></tr>`).join('')}</table></details>` : ''}
+      </div>
+
+      <div class="form-group-title" style="display:flex;justify-content:space-between;align-items:center">Gastos ${year}<span><button class="btn ghost sm" data-y="-1">${icon('left')}</button> <button class="btn ghost sm" data-y="1">${icon('right')}</button></span></div>
+      <div class="card">
+        <div style="display:flex;justify-content:space-between"><div><div class="small muted">Gastado ${year === monthKey().slice(0, 4) ? 'hasta hoy' : ''}</div><div class="num" style="font-size:24px;font-weight:700">${eur(ye.total)}</div></div><div style="text-align:right"><div class="small muted">Previsto año</div><div class="num" style="font-size:18px;font-weight:600">${eur(ye.projected)}</div></div></div>
+        <div style="margin-top:10px;display:grid;gap:8px">${cats.map(([k, v]) => `<div><div class="small" style="display:flex;justify-content:space-between"><span>${esc(k)}</span><b class="num">${eur(v)}</b></div><div class="bar-track" style="height:6px;margin-top:3px"><div class="bar-fill" style="width:${ye.total ? v / ye.total * 100 : 0}%"></div></div></div>`).join('') || '<div class="small muted">Sin gastos registrados</div>'}</div>
+        ${ye.principal ? `<div class="small muted" style="margin-top:10px">Además, ${eur(ye.principal)} de capital de hipoteca amortizado (no es gasto: aumenta tu equity).</div>` : ''}
+      </div>
+      ${ye.items.length ? `<div class="card flush">${ye.items.map(x => `<div class="row" style="min-height:46px"><div class="grow"><div class="t small">${esc(x.concept)}</div><div class="st">${monthName(x.mk)} · ${esc(x.category || 'Otros')}</div></div><div class="r num small" style="font-weight:600">${eur(x.amount)}</div></div>`).join('')}</div>` : ''}
+      <button class="btn ghost block sm" data-x="add-extra">${icon('plus')} Añadir gasto puntual (${monthName(monthKey(), { month: 'long' })})</button>
+      <p class="tiny muted" style="margin:10px 4px">Intereses, IBI, comunidad, seguro, reparaciones y gestión suelen ser deducibles en la renta (rendimientos del capital inmobiliario); las mejoras se amortizan. Confírmalo con tu asesor.</p>`,
+    onMount: sheet => {
+      sheet.querySelectorAll('[data-y]').forEach(b => b.onclick = () => { closeSheet(); propertyDetail(id, String(Number(year) + Number(b.dataset.y))); });
+      sheet.querySelector('[data-x=review]')?.addEventListener('click', () => { closeSheet(); setTimeout(() => reviewForm(p), 30); });
+      sheet.querySelector('[data-x=add-extra]').onclick = () => { closeSheet(); ui.month = monthKey(); setTimeout(() => extraForm(p.id), 30); };
+    },
+  });
+}
+
+function reviewForm(p) {
+  const cur = rentAt(p, monthKey());
+  const today = new Date();
+  const iso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  openForm({
+    title: 'Revisión de renta', values: { date: iso, pctUp: p.reviewType === 'fijo' ? p.reviewPct : null, newRent: null },
+    groups: [{ fields: [
+      { key: 'date', label: 'Fecha de la revisión', type: 'date' },
+      { key: 'pctUp', label: 'Subida', type: 'number', suffix: '%' },
+      { key: 'newRent', label: 'O nueva renta', type: 'number', suffix: '€/mes' },
+    ], note: `Renta actual: ${eur(cur)}. Pon el % (IPC, IRAV o el pactado) o directamente la nueva renta; se aplicará desde el mes de la fecha. Si decides no subirla, guarda con 0 %.` }],
+    onSave: v => {
+      const newRent = v.newRent ?? Math.round(cur * (1 + (v.pctUp || 0) / 100) * 100) / 100;
+      if (!v.date) { toast('Pon la fecha'); return false; }
+      const from = v.date.slice(0, 7);
+      p.rentHistory = p.rentHistory || [];
+      if (!p.rentHistory.length) p.rentHistory.push({ from: '0000-01', rent: cur });
+      p.rentHistory = p.rentHistory.filter(h => h.from !== from);
+      p.rentHistory.push({ from, rent: newRent });
+      p.rentHistory.sort((a, b) => a.from.localeCompare(b.from));
+      p.rent = rentAt(p, monthKey());
+      p.lastReview = v.date;
+      // actualiza el importe esperado de los meses ya creados desde esa fecha y aún sin cobrar
+      Object.keys(S().ledger).forEach(mk => { const e = S().ledger[mk][p.id]; if (mk >= from && e && !e.collected) e.amount = newRent; });
+      store.save(); toast(`Renta actualizada a ${eur(newRent)}`);
+    },
+    onClose: () => { render(); propertyDetail(p.id); },
+  });
+}
+
 function propertyForm(p) {
   const isNew = !p;
-  p = p || { type: 'vivienda', fixedExpenses: [], rentDay: 5 };
+  p = p || { type: 'vivienda', fixedExpenses: [], rentDay: 5, reviewType: 'IPC', noticeDays: 30 };
   let fixed = JSON.parse(JSON.stringify(p.fixedExpenses || []));
   const MONTHS = Array.from({ length: 12 }, (_, i) => [i + 1, new Date(2000, i, 1).toLocaleDateString('es-ES', { month: 'long' })]);
   const fixedHtml = () => `<div class="form-group-title">Gastos recurrentes</div><div class="form-group" id="fixed-list">
@@ -422,26 +552,49 @@ function propertyForm(p) {
         { key: 'address', label: 'Dirección' },
         { key: 'type', label: 'Tipo', type: 'select', options: [['vivienda', 'Vivienda'], ['local', 'Local'], ['garaje', 'Garaje'], ['trastero', 'Trastero'], ['otro', 'Otro']] },
       ] },
-      { title: 'Valor y financiación', fields: [
-        { key: 'purchasePrice', label: 'Precio de compra', type: 'number', suffix: '€' },
+      { title: 'Compra', fields: [
         { key: 'purchaseDate', label: 'Fecha de compra', type: 'date' },
+        { key: 'purchasePrice', label: 'Precio de compra', type: 'number', suffix: '€' },
+        { key: 'purchaseCosts', label: 'Gastos de compra', type: 'number', suffix: '€' },
+        { key: 'reformCost', label: 'Reforma inicial', type: 'number', suffix: '€' },
         { key: 'currentValue', label: 'Valor actual estimado', type: 'number', suffix: '€' },
-        { key: 'mortgageBalance', label: 'Hipoteca pendiente', type: 'number', suffix: '€' },
-        { key: 'mortgagePayment', label: 'Cuota hipoteca', type: 'number', suffix: '€/mes' },
-      ] },
+      ], note: 'Gastos de compra: ITP o IVA + AJD, notaría, registro, gestoría y tasación. El valor actual puedes actualizarlo cuando quieras (tasación, comparables).' },
+      { title: 'Hipoteca', fields: [
+        { key: 'noMortgage', label: 'No tiene hipoteca', type: 'checkbox' },
+                { key: 'initialLoan', label: 'Importe inicial', type: 'number', suffix: '€' },
+        { key: 'mortgageBalance', label: 'Saldo pendiente', type: 'number', suffix: '€' },
+        { key: 'mortgageBalanceDate', label: 'Saldo a fecha de', type: 'month' },
+        { key: 'mortgageRate', label: 'Tipo de interés', type: 'number', suffix: '%' },
+        { key: 'mortgagePayment', label: 'Cuota mensual', type: 'number', suffix: '€' },
+      ], note: 'Con el saldo a una fecha, el tipo y la cuota, la app calcula cada mes cuánto capital amortizas y cuántos intereses pagas.' },
       { title: 'Alquiler', fields: [
         { key: 'tenant', label: 'Inquilino' },
-        { key: 'rent', label: 'Renta mensual', type: 'number', suffix: '€' },
+        { key: 'rent', label: 'Renta mensual actual', type: 'number', suffix: '€' },
         { key: 'rentDay', label: 'Día de cobro', type: 'number' },
-        { key: 'contractEnd', label: 'Fin de contrato', type: 'date' },
+        { key: 'historicCashflow', label: 'Cash flow acumulado antes de la app', type: 'number', suffix: '€' },
       ] },
+      { title: 'Contrato', fields: [
+        { key: 'contractStart', label: 'Inicio del contrato', type: 'date' },
+        { key: 'contractEnd', label: 'Fin del contrato', type: 'date' },
+        { key: 'reviewType', label: 'Actualización anual', type: 'select', options: REVIEW_TYPES },
+        { key: 'reviewPct', label: '% fijo (si aplica)', type: 'number', suffix: '%' },
+        { key: 'noticeDays', label: 'Avisarme con', type: 'number', suffix: 'días' },
+        { key: 'lastReview', label: 'Última revisión hecha', type: 'date' },
+      ], note: 'La revisión se calcula en cada aniversario del inicio del contrato. En contratos de vivienda firmados desde el 26/05/2023 la subida anual se limita al índice IRAV del INE; revisa lo que diga tu contrato.' },
     ],
     extraHtml: `<div id="fixed-wrap"></div>`,
     onMount: rebind,
     onSave: v => {
       if (!v.name) { toast('Pon un nombre'); return false; }
       const s = S();
+      if (v.reviewType === undefined || v.reviewType === '') v.reviewType = 'IPC';
       v.fixedExpenses = fixed;
+      if (!v.noticeDays) v.noticeDays = 30;
+      // si cambia la renta a mano, queda registrada desde este mes
+      if (!isNew && v.rent != null && Number(v.rent) !== rentAt(p, monthKey())) {
+        const hist = p.rentHistory?.length ? [...p.rentHistory] : [{ from: '0000-01', rent: rentAt(p, monthKey()) }];
+        v.rentHistory = [...hist.filter(h => h.from !== monthKey()), { from: monthKey(), rent: Number(v.rent) }].sort((a, b) => a.from.localeCompare(b.from));
+      }
       if (isNew) s.properties.push({ id: uid(), ...v });
       else Object.assign(s.properties.find(x => x.id === p.id), v);
       store.save(); toast('Inmueble guardado');
@@ -822,16 +975,31 @@ function importClaudeSheet() {
         const upsert = (list, x, match) => { const cur = list.find(match); if (cur) Object.assign(cur, x); else list.push({ id: uid(), ...x }); n++; };
         (json.accounts || []).forEach(x => upsert(s.accounts, { currency: 'EUR', category: 'cash', ...x, value: num(x.value), updated: monthKey() }, a => a.name === x.name));
         (json.liabilities || []).forEach(x => upsert(s.liabilities, { ...x, balance: num(x.balance), payment: num(x.payment) }, a => a.name === x.name));
-        (json.properties || []).forEach(x => upsert(s.properties, {
-          type: 'vivienda', rentDay: 5, ...x,
-          fixedExpenses: (x.fixedExpenses || []).map(f => ({ id: uid(), freq: 'monthly', ...f, amount: num(f.amount) })),
-        }, a => a.name === x.name));
+        (json.properties || []).forEach(x => {
+          const { extras, ...rest } = x;
+          const exists = s.properties.some(a => a.name === x.name);
+          const data = exists ? { ...rest } : { type: 'vivienda', rentDay: 5, reviewType: 'IPC', noticeDays: 30, ...rest };
+          if (x.fixedExpenses) data.fixedExpenses = x.fixedExpenses.map(f => ({ id: uid(), freq: 'monthly', ...f, amount: num(f.amount) }));
+          else if (!exists) data.fixedExpenses = [];
+          upsert(s.properties, data, a => a.name === x.name);
+          const pr = s.properties.find(a => a.name === x.name);
+          // Gastos puntuales: [{ "month": "2026-03", "concept": "Fontanero", "amount": 180, "category": "Reparación y mantenimiento" }]
+          (extras || []).forEach(g => {
+            if (!g.month) return;
+            s.ledger[g.month] = s.ledger[g.month] || {};
+            const e = s.ledger[g.month][pr.id] = s.ledger[g.month][pr.id] || { collected: false, amount: rentAt(pr, g.month), extras: [], extrasOnly: true };
+            e.extras = e.extras || [];
+            if (!e.extras.some(z => z.concept === g.concept && Number(z.amount) === Number(g.amount))) e.extras.push({ id: uid(), concept: g.concept, amount: num(g.amount), category: g.category || 'Otros' });
+          });
+        });
         (json.holdings || []).forEach(x => upsert(s.holdings, { currency: 'USD', movePct: s.settings.defaultMovePct, ...x, ticker: String(x.ticker || '').toUpperCase() }, a => a.ticker === String(x.ticker || '').toUpperCase() && (a.broker || '') === (x.broker || '')));
         // Historial de cobros opcional: { "2026-11": { "Piso Centro": true } }
         Object.entries(json.collections || {}).forEach(([mk, byName]) => Object.entries(byName).forEach(([name, paid]) => {
           const pr = s.properties.find(p => p.name === name); if (!pr) return;
           s.ledger[mk] = s.ledger[mk] || {};
-          s.ledger[mk][pr.id] = { collected: !!paid, amount: Number(pr.rent) || 0, date: paid ? `${mk}-${String(pr.rentDay || 1).padStart(2, '0')}` : null, extras: [] };
+          const prev = s.ledger[mk][pr.id];
+          s.ledger[mk][pr.id] = { ...(prev || {}), collected: !!paid, amount: rentAt(pr, mk), date: paid ? `${mk}-${String(pr.rentDay || 1).padStart(2, '0')}` : null, extras: prev?.extras || [] };
+          delete s.ledger[mk][pr.id].extrasOnly;
         }));
         if (json.thesis) Object.assign(s.thesis, json.thesis, { zones: (json.thesis.zones || s.thesis.zones).map(z => ({ id: uid(), ...z })) });
         (json.ideas || []).forEach(x => { s.ideas.push({ id: uid(), status: 'idea', source: 'Claude', created: new Date().toISOString(), ...x, ticker: (x.ticker || '').toUpperCase() }); n++; });
@@ -926,7 +1094,7 @@ const actions = {
     const { kind, id } = el.dataset;
     if (kind === 'account') accountForm(S().accounts.find(a => a.id === id));
     else if (kind === 'liability') liabilityForm(S().liabilities.find(a => a.id === id));
-    else if (kind === 'property' || kind === 'mortgage') propertyForm(S().properties.find(p => p.id === id));
+    else if (kind === 'property' || kind === 'mortgage') propertyDetail(id);
     else if (kind === 'holding') holdingForm(S().holdings.find(h => h.id === id));
   },
   're-sub': el => { ui.re = el.dataset.v; render(); },
@@ -938,6 +1106,8 @@ const actions = {
   'edit-month': el => monthAdjustForm(el.dataset.id),
   'add-property': () => propertyForm(),
   'edit-property': el => propertyForm(S().properties.find(p => p.id === el.dataset.id)),
+  'open-property': el => propertyDetail(el.dataset.id),
+  'lever-mode': el => { ui.lever = el.dataset.v; render(); },
   'edit-thesis': thesisForm,
   'edit-zones': zonesSheet,
   'new-deal': () => dealForm(),
