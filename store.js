@@ -23,7 +23,7 @@ function emptyState() {
   return {
     version: 1,
     demo: false,
-    settings: { finnhubKey: '', fx: { USD: 1.05, GBP: 0.83, CHF: 0.94 }, fxUpdated: null, defaultMovePct: 3, purchaseCostsPct: 10 },
+    settings: { finnhubKey: '', fx: { USD: 1.05, GBP: 0.83, CHF: 0.94 }, fxUpdated: null, defaultMovePct: 3, purchaseCostsPct: 10, apprRate: 3 },
     accounts: [],
     liabilities: [],
     properties: [],

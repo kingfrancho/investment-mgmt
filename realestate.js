@@ -209,7 +209,9 @@ export function leverStats(p) {
   const cf12 = rentAt(p, now) * 12 - annualFixed(p) - num(p.mortgagePayment) * 12;
   const princ12 = Math.max(0, bal - balanceAt(p, addMonths(now, 12)));
   const appr = value - price;
-  const apprYear = years ? appr / years : 0;
+  // La vista anual usa una revalorización esperada (% del valor actual); la plusvalía real se ve en «desde la compra»
+  const apprRate = s.settings.apprRate ?? 3;
+  const apprYear = value * apprRate / 100;
 
   // Año en curso (real): cash flow de los meses registrados + capital amortizado
   let cfYTD = 0, monthsYTD = 0;
@@ -231,7 +233,7 @@ export function leverStats(p) {
   const annual = cf12 + princ12 + apprYear;
   const total = cfAcc + princAcc + appr;
   return {
-    invested, equity, bal, value, years, ltv: value ? bal / value * 100 : 0,
+    invested, equity, bal, value, apprRate, apprSinceYear: years ? appr / years : 0, years, ltv: value ? bal / value * 100 : 0,
     cf12, princ12, apprYear, annual, annualPct: equity > 0 ? annual / equity * 100 : null,
     cfYTD, monthsYTD, princYTD,
     cfAcc, princAcc, appr, apprPct: price ? appr / price * 100 : 0, total, totalPct: equity > 0 ? total / equity * 100 : null,

@@ -391,7 +391,7 @@ function renderReProps(el) {
         const v = mode === 'year' ? [l.cf12, l.princ12, l.apprYear] : mode === 'ytd' ? [l.cfYTD, l.princYTD, 0] : [l.cfAcc, l.princAcc, l.appr];
         return `<tr><td>${esc(p.name)}</td>${v.map(x => `<td>${compact(x)}</td>`).join('')}</tr>`;
       }).join('')}</table></details>
-      <p class="tiny muted" style="margin:10px 0 0">${mode === 'year' ? 'Cash flow: renta − gastos − cuota de los próximos 12 meses. Deuda: capital que amortizarás en 12 meses. Revalorización: media anual desde la compra.' : mode === 'ytd' ? 'Cash flow real de los meses registrados este año y capital amortizado desde enero. La revalorización se ve en «Desde compra».' : 'Cash flow registrado (más el previo que indiques), capital amortizado desde la hipoteca inicial y valor actual frente al precio de compra.'}</p>
+      <p class="tiny muted" style="margin:10px 0 0">${mode === 'year' ? `Cash flow: renta − gastos − cuota de los próximos 12 meses. Deuda: capital que amortizarás en 12 meses. Revalorización: esperada al ${S().settings.apprRate ?? 3} % anual sobre el valor actual (ajústalo en Tesis de inversión).` : mode === 'ytd' ? 'Cash flow real de los meses registrados este año y capital amortizado desde enero. La revalorización se ve en «Desde compra».' : 'Cash flow registrado (más el previo que indiques), capital amortizado desde la hipoteca inicial y valor actual frente al precio de compra.'}</p>
     </div>
     <div class="kpis">
       <div class="kpi"><div class="l">Valor</div><div class="v num">${compact(value)}€</div></div>
@@ -644,7 +644,7 @@ function thesisForm() {
   const t = S().thesis;
   openForm({
     title: 'Tesis de inversión',
-    values: { ...t, viviendas: t.types.includes('viviendas'), locales: t.types.includes('locales'), garajes: t.types.includes('garajes'), purchaseCostsPct: S().settings.purchaseCostsPct },
+    values: { ...t, apprRate: S().settings.apprRate ?? 3, viviendas: t.types.includes('viviendas'), locales: t.types.includes('locales'), garajes: t.types.includes('garajes'), purchaseCostsPct: S().settings.purchaseCostsPct },
     groups: [
       { title: 'Tipos de activo', fields: [
         { key: 'viviendas', label: 'Viviendas (alquiler tradicional)', type: 'checkbox' },
@@ -665,6 +665,7 @@ function thesisForm() {
         { key: 'rate', label: 'Tipo de interés', type: 'number', suffix: '%' },
         { key: 'years', label: 'Plazo', type: 'number', suffix: 'años' },
         { key: 'purchaseCostsPct', label: 'Gastos de compra', type: 'number', suffix: '%' },
+        { key: 'apprRate', label: 'Revalorización anual esperada', type: 'number', suffix: '%' },
       ], note: 'Gastos de compra: ITP + notaría + registro + gestoría (en general entre el 8% y el 12% según la comunidad autónoma). La rentabilidad neta descuenta comunidad, IBI, seguro, un 5% de vacío y un 5% de mantenimiento.' },
     ],
     onSave: v => {
@@ -672,6 +673,7 @@ function thesisForm() {
       if (!types.length) { toast('Elige al menos un tipo'); return false; }
       Object.assign(t, { types, minPrice: v.minPrice || 0, maxPrice: v.maxPrice || 0, minSize: v.minSize || 0, minGrossYield: v.minGrossYield || 0, minNetYield: v.minNetYield || 0, ltv: v.ltv ?? 0, rate: v.rate ?? 0, years: v.years || 25 });
       S().settings.purchaseCostsPct = v.purchaseCostsPct ?? 10;
+      S().settings.apprRate = v.apprRate ?? 3;
       store.save();
     },
     onClose: render,
