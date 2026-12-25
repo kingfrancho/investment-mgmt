@@ -31,7 +31,7 @@ export async function refreshQuotes() {
   const s = get();
   const key = s.settings.finnhubKey;
   if (!key) throw new Error('Añade tu API key de Finnhub en Ajustes');
-  const tickers = [...new Set([...s.holdings.map(h => h.ticker), ...s.ideas.filter(i => i.status !== 'discarded').map(i => i.ticker)].filter(Boolean))];
+  const tickers = [...new Set([...s.holdings.filter(h => !h.noQuote).map(h => h.ticker), ...s.ideas.filter(i => i.status !== 'discarded').map(i => i.ticker)].filter(Boolean))];
   const errors = [];
   let updated = 0;
   for (const t of tickers) {
@@ -42,6 +42,13 @@ export async function refreshQuotes() {
   }
   s.quotesUpdated = new Date().toISOString();
   try { await fetchFx(); } catch { /* mantiene el último tipo de cambio */ }
+  // Posiciones con valor manual y sin nº de acciones: se estima el nº a partir de la primera cotización real
+  for (const h of s.holdings) {
+    const q = s.quotes[h.ticker];
+    if (h.noQuote || Number(h.shares) || h.manualValue == null || !q || q.demo || !q.c) continue;
+    h.shares = Number(h.manualValue) / toEur(q.c, h.currency);
+    h.sharesEstimated = true;
+  }
   const newAlerts = evaluateAlerts();
   save();
   return { updated, errors, newAlerts };
@@ -61,7 +68,7 @@ export function evaluateAlerts() {
   };
   for (const h of s.holdings) {
     const q = s.quotes[h.ticker];
-    if (!q || q.demo) continue;
+    if (h.noQuote || !q || q.demo) continue;
     const th = Number(h.movePct || s.settings.defaultMovePct);
     if (th && Math.abs(q.dp) >= th) {
       push(h.ticker, q.dp > 0 ? 'up' : 'down', q.dp > 0 ? 'good' : 'crit',

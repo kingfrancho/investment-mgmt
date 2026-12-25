@@ -10,16 +10,23 @@ const view = document.getElementById('view');
 const ui = { tab: 'global', re: 'month', st: 'portfolio', month: monthKey(), ideaFilter: 'active' };
 
 // ======================= Cálculo de posición global =======================
+// Una posición puede tener nº de acciones (valor en vivo con la cotización) o solo un valor manual en EUR
+// (brókers que no muestran acciones, o activos sin cotización: GDR, ETC europeos, no cotizadas).
 function holdingValue(h) {
-  const q = S().quotes[h.ticker];
+  const q = h.noQuote ? null : S().quotes[h.ticker];
+  const sh = Number(h.shares) || 0;
+  const live = !!(q && sh);
   const price = q?.c ?? h.avgCost ?? 0;
+  const value = live ? toEur(q.c * sh, h.currency)
+    : h.manualValue != null ? Number(h.manualValue) : toEur((h.avgCost || 0) * sh, h.currency);
+  const cost = h.costEur != null ? Number(h.costEur) : toEur((h.avgCost || 0) * sh, h.currency);
   return {
-    price, value: toEur(price * h.shares, h.currency),
-    cost: toEur((h.avgCost || 0) * h.shares, h.currency),
-    dayChg: toEur((q?.d || 0) * h.shares, h.currency),
+    price, value, cost, live, shares: sh,
+    dayChg: live ? toEur((q.d || 0) * sh, h.currency) : 0,
     dp: q?.dp ?? null, demo: !!q?.demo, stale: !q,
   };
 }
+const fmtShares = n => Number(n).toLocaleString('es-ES', { maximumFractionDigits: n < 10 ? 3 : 1 });
 
 function position() {
   const s = S();
@@ -30,7 +37,7 @@ function position() {
   });
   s.holdings.forEach(h => {
     const hv = holdingValue(h);
-    byCat.stocks.items.push({ kind: 'holding', id: h.id, name: h.name || h.ticker, sub: `${h.shares} acc. · ${h.ticker}`, value: hv.value });
+    byCat.stocks.items.push({ kind: 'holding', id: h.id, name: h.name || h.ticker, sub: `${h.broker ? h.broker + ' · ' : ''}${Number(h.shares) ? fmtShares(h.shares) + ' acc.' : h.ticker}`, value: hv.value });
   });
   s.properties.forEach(p => byCat.realestate.items.push({ kind: 'property', id: p.id, name: p.name, sub: typeLabel(p.type === 'vivienda' ? 'Vivienda' : p.type === 'local' ? 'Local' : p.type === 'garaje' ? 'Garaje' : p.type), value: Number(p.currentValue) || 0 }));
   Object.values(byCat).forEach(c => c.total = c.items.reduce((a, b) => a + b.value, 0));
@@ -660,6 +667,12 @@ function renderPortfolio(el) {
         <button class="btn secondary sm" data-action="refresh-quotes">${icon('refresh')} Actualizar</button>
       </div>
     </div>
+    ${(() => {
+      const by = {};
+      rows.forEach(r => { const k = r.h.broker || 'Sin bróker'; by[k] = by[k] || { v: 0, c: 0, n: 0 }; by[k].v += r.value; by[k].c += r.cost; by[k].n++; });
+      const ks = Object.keys(by);
+      return ks.length > 1 ? `<div class="section-title"><h2>Por bróker</h2></div><div class="card flush">${ks.sort((a, b) => by[b].v - by[a].v).map(k => `<div class="row" style="min-height:48px"><div class="grow"><div class="t">${esc(k)}</div><div class="st">${by[k].n} posiciones</div></div><div class="r"><div class="t num">${eur(by[k].v)}</div><div class="tiny ${by[k].v >= by[k].c ? 'delta up' : 'delta down'}">${signed(by[k].v - by[k].c)}</div></div></div>`).join('')}</div>` : '';
+    })()}
     <div class="section-title"><h2>Posiciones</h2><button class="link" data-action="add-holding">Añadir</button></div>
     <div class="card flush">${rows.length ? rows.map(r => {
       const pl = r.cost ? (r.value / r.cost - 1) * 100 : 0;
@@ -667,11 +680,11 @@ function renderPortfolio(el) {
       const alertOn = r.h.movePct || r.h.above || r.h.below;
       return `<div class="row tap" data-action="edit-holding" data-id="${r.h.id}">
         <div class="avatar">${esc(r.h.ticker.slice(0, 4))}</div>
-        <div class="grow"><div class="t">${esc(r.h.name || r.h.ticker)}</div><div class="st">${r.h.shares} × ${money(r.price, r.h.currency)} · <span style="color:${pl >= 0 ? 'var(--good-text)' : 'var(--critical)'}">${signed(pl, v => pct(v))}</span>${alertOn ? ' · 🔔' : ''}</div></div>
+        <div class="grow"><div class="t">${esc(r.h.name || r.h.ticker)}</div><div class="st">${r.h.broker ? esc(r.h.broker) + ' · ' : ''}${r.shares ? `${r.h.sharesEstimated ? '≈' : ''}${fmtShares(r.shares)}${r.live ? ' × ' + money(r.price, r.h.currency) : ' acc.'}` : (r.h.noQuote ? 'sin cotización' : 'valor manual')} · <span style="color:${pl >= 0 ? 'var(--good-text)' : 'var(--critical)'}">${signed(pl, v => pct(v))}</span>${alertOn ? ' · 🔔' : ''}</div></div>
         <div class="r"><div class="t num">${eur(r.value)}</div><span class="chg ${cls} num">${r.dp == null ? '—' : (r.dp > 0 ? '+' : '') + r.dp.toFixed(2) + '%'}</span></div>
       </div>`;
     }).join('') : '<div class="empty small"><b>Sin posiciones</b>Añade tus acciones con su ticker (p. ej. AAPL, MSFT).</div>'}</div>
-    <p class="tiny muted" style="margin:0 4px">El plan gratuito de Finnhub cubre bien EE. UU.; para acciones europeas usa su ADR o el ticker de EE. UU. si lo tienen (ASML, SAP…). Si no hay datos, se usa tu precio medio.</p>`;
+    <p class="tiny muted" style="margin:0 4px">El plan gratuito de Finnhub cubre bien EE. UU.; para acciones europeas usa su ADR o el ticker de EE. UU. si lo tienen (ASML, SAP…). Las posiciones sin nº de acciones usan el valor manual; al recibir la primera cotización se estima el nº de acciones (≈) y a partir de ahí se actualizan solas.</p>`;
 }
 
 function holdingForm(h) {
@@ -683,10 +696,13 @@ function holdingForm(h) {
       { fields: [
         { key: 'ticker', label: 'Ticker', placeholder: 'AAPL' },
         { key: 'name', label: 'Nombre', placeholder: 'Apple' },
+        { key: 'broker', label: 'Bróker', placeholder: 'Trading 212…' },
         { key: 'shares', label: 'Nº de acciones', type: 'number' },
-        { key: 'avgCost', label: 'Precio medio', type: 'number' },
-        { key: 'currency', label: 'Divisa', type: 'select', options: ['USD', 'EUR', 'GBP', 'CHF'] },
-      ] },
+        { key: 'costEur', label: 'Coste total', type: 'number', suffix: '€' },
+        { key: 'currency', label: 'Divisa de cotización', type: 'select', options: ['USD', 'EUR', 'GBP', 'CHF'] },
+        { key: 'manualValue', label: 'Valor actual (manual)', type: 'number', suffix: '€' },
+        { key: 'noQuote', label: 'Sin cotización automática', type: 'checkbox' },
+      ], note: 'Con nº de acciones y ticker de EE. UU. el valor se actualiza solo. Si no, se usa el valor manual: márcalo «sin cotización» para GDR, ETC europeos o empresas no cotizadas.' },
       { title: 'Alertas', fields: [
         { key: 'movePct', label: 'Movimiento diario ≥', type: 'number', suffix: '%' },
         { key: 'above', label: 'Avisar si sube de', type: 'number' },
@@ -695,8 +711,10 @@ function holdingForm(h) {
       { fields: [{ key: 'notes', label: 'Tesis / notas', type: 'textarea', placeholder: '¿Por qué la tengo? ¿Cuándo vendería?' }] },
     ],
     onSave: v => {
-      if (!v.ticker || !v.shares) { toast('Ticker y nº de acciones'); return false; }
-      v.ticker = v.ticker.toUpperCase();
+      if (!v.ticker && !v.name) { toast('Ticker o nombre'); return false; }
+      if (!v.shares && v.manualValue == null) { toast('Nº de acciones o valor manual'); return false; }
+      v.ticker = (v.ticker || v.name).toUpperCase();
+      if (!isNew && v.shares !== h.shares) v.sharesEstimated = false;
       if (isNew) S().holdings.push({ id: uid(), ...v }); else Object.assign(S().holdings.find(x => x.id === h.id), v);
       store.save();
     },
@@ -808,7 +826,7 @@ function importClaudeSheet() {
           type: 'vivienda', rentDay: 5, ...x,
           fixedExpenses: (x.fixedExpenses || []).map(f => ({ id: uid(), freq: 'monthly', ...f, amount: num(f.amount) })),
         }, a => a.name === x.name));
-        (json.holdings || []).forEach(x => upsert(s.holdings, { currency: 'USD', movePct: s.settings.defaultMovePct, ...x, ticker: String(x.ticker || '').toUpperCase() }, a => a.ticker === String(x.ticker || '').toUpperCase()));
+        (json.holdings || []).forEach(x => upsert(s.holdings, { currency: 'USD', movePct: s.settings.defaultMovePct, ...x, ticker: String(x.ticker || '').toUpperCase() }, a => a.ticker === String(x.ticker || '').toUpperCase() && (a.broker || '') === (x.broker || '')));
         // Historial de cobros opcional: { "2026-11": { "Piso Centro": true } }
         Object.entries(json.collections || {}).forEach(([mk, byName]) => Object.entries(byName).forEach(([name, paid]) => {
           const pr = s.properties.find(p => p.name === name); if (!pr) return;
